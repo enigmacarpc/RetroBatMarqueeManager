@@ -2083,8 +2083,8 @@ namespace RetroBatMarqueeManager.Application.Services
         // ImageMagick can run out of memory reading them and silently leave the logo out of the composition.
         // Such logos are shrunk once into _cache\_logo_small and that copy is composed instead. The original is never touched.
         // EN: Automatic vertical placement. The background is scaled to the marquee width; if it is taller than the marquee, only a slice shows.
-        // The slice with the most detail, colour contrast against the picture's overall colour and skin tones wins, leaning toward the top
-        // (heads are usually in the upper part). Returns the extra Y offset (pixels, relative to the centered slice) for ImageMagick's -geometry.
+        // Faces are kept in view first (FaceDetector). Then the slice with the most detail, colour contrast against the picture's overall colour
+        // and skin tones wins, leaning toward the top (heads are usually in the upper part). Returns the extra Y offset (pixels, relative to the centered slice) for ImageMagick's -geometry.
         private int ComputeAutoAnchorOffsetY(string fanartPath, int canvasW, int canvasH)
         {
             try
@@ -2143,28 +2143,52 @@ namespace RetroBatMarqueeManager.Application.Services
                     }
                     rowSum[y] = acc;
                 }
-                int win = (int)Math.Round(canvasH / hr * rows);
-                if (win >= rows || win < 1) return 0;
-                var cs = new double[rows + 1];
-                for (int i = 0; i < rows; i++) cs[i + 1] = cs[i] + rowSum[i];
-                int slack = rows - win; double bestScore = double.MinValue; int bestSt = slack / 2;
-                for (int st = 0; st <= slack; st++)
-                {
-                    double score = cs[st + win] - cs[st];
-                    double pos = slack > 0 ? (double)st / slack : 0.5;
-                    score *= 1 - 0.25 * Math.Max(0, pos - 0.35);              // lean toward the top
-                    if (score > bestScore) { bestScore = score; bestSt = st; }
-                }
-                double ws = bestSt * hr / rows;                                  // slice start, in marquee-width pixels
-                ws = Math.Min(Math.Max(0, ws), hr - canvasH);
+                var faces = FindFaces(src, canvasW, canvasH, hr, Path.GetFileName(fanartPath));
+                double ws = BackgroundPlacement.ChooseSliceTop(rowSum, hr, canvasW, canvasH, faces);   // slice start, in marquee-width pixels
                 int dy = (int)Math.Round((hr - canvasH) / 2.0 - ws);            // + moves the picture down (shows more of the top)
-                _logger.LogInformation($"[Anchor] {Path.GetFileName(fanartPath)}: auto vertical offset {dy:+#;-#;0}px (slice start {ws:F0} of {hr - canvasH:F0})");
+                _logger.LogInformation($"[Anchor] {Path.GetFileName(fanartPath)}: auto vertical offset {dy:+#;-#;0}px (slice start {ws:F0} of {hr - canvasH:F0}, faces: {faces.Count})");
                 return dy;
             }
             catch (Exception ex)
             {
                 _logger.LogWarning($"[Anchor] Automatic placement failed for {Path.GetFileName(fanartPath)}: {ex.Message}");
                 return 0;
+            }
+        }
+
+        // EN: Faces in the background, in pixels of the picture scaled to the marquee width. Two sizes are searched so both small and very large
+        // faces are found. Any problem here only means "no faces": the marquee is still made.
+        private List<FaceDetector.Face> FindFaces(Bitmap src, int canvasW, int canvasH, double fullH, string name)
+        {
+            var found = new List<FaceDetector.Face>();
+            try
+            {
+                foreach (int width in new[] { 640, 320 })
+                {
+                    double scale = Math.Min((double)width / src.Width, Math.Sqrt((double)width * width / ((double)src.Width * src.Height)));
+                    int w = Math.Max(32, (int)Math.Round(src.Width * scale)), h = Math.Max(32, (int)Math.Round(src.Height * scale));
+                    using var small = new Bitmap(w, h, PixelFormat.Format24bppRgb);
+                    using (var gfx = Graphics.FromImage(small))
+                    {
+                        gfx.Clear(Color.Black);
+                        gfx.InterpolationMode = InterpolationMode.HighQualityBilinear;
+                        gfx.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                        gfx.DrawImage(src, new Rectangle(0, 0, w, h));
+                    }
+                    var bgr = new byte[w * h * 3];
+                    var data = small.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+                    try { for (int y = 0; y < h; y++) Marshal.Copy(data.Scan0 + y * data.Stride, bgr, y * w * 3, w * 3); }
+                    finally { small.UnlockBits(data); }
+                    float kx = (float)canvasW / w, ky = (float)(fullH / h);
+                    foreach (var f in FaceDetector.Detect(bgr, w, h, BackgroundPlacement.MinScore))
+                        found.Add(new FaceDetector.Face(f.Score, f.X * kx, f.Y * ky, f.W * kx, f.H * ky));
+                }
+                return BackgroundPlacement.MainFaces(found, fullH, canvasH);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning($"[Anchor] Face search failed for {name}: {ex.Message}. Placing it without faces.");
+                return new List<FaceDetector.Face>();
             }
         }
 
@@ -2240,7 +2264,7 @@ namespace RetroBatMarqueeManager.Application.Services
             bool anchorAuto = string.Equals(_config.BackgroundAnchor, "auto", StringComparison.OrdinalIgnoreCase)
                               && effFit == "width" && offsetX == 0 && offsetY == 0 && Math.Abs(fanartScale - 1.0) < 0.001
                               && subFolder != "video_preview";
-            string sigFit = effFit + (anchorAuto ? "|anc1" : "|anc0") + "|laf" + (logoAutoFit ? $"{_config.LogoMaxWidthPercent}x{_config.LogoMaxHeightPercent}a{_config.LogoAreaPercent}" : "0");
+            string sigFit = effFit + (anchorAuto ? "|anc2" : "|anc0") + "|laf" + (logoAutoFit ? $"{_config.LogoMaxWidthPercent}x{_config.LogoMaxHeightPercent}a{_config.LogoAreaPercent}" : "0");
             if (string.IsNullOrEmpty(fanartPath) || !File.Exists(fanartPath)) return logoPath;
             if (string.IsNullOrEmpty(logoPath) || !File.Exists(logoPath)) return fanartPath; 
             

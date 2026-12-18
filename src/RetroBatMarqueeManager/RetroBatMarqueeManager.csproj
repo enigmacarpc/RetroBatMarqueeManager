@@ -21,6 +21,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Resources\facedetect.bin" LogicalName="facedetect.bin" />
+  </ItemGroup>
+
+  <ItemGroup>
     <None Include="Resources\icon.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
