@@ -196,6 +196,29 @@ namespace RetroBatMarqueeManager.Infrastructure.Configuration
         public string RetroBatProcessNames => GetValue("RetroBatProcessNames", "emulationstation,retrobat");
         public int RetroBatExitGraceSeconds => int.TryParse(GetValue("RetroBatExitGraceSeconds", "5"), out var n) && n >= 0 ? n : 5;
         public bool MarqueeAutoScraping => GetValue("MarqueeAutoScraping", "false").Equals("true", StringComparison.OrdinalIgnoreCase);
+        public int RetryMissingDays => int.TryParse(GetValue("RetryMissingDays", "30"), out var d) && d >= 0 ? d : 30;
+        // EN: a saved "not found" list is only forgotten at start once it is RetryMissingDays old, so a game that was not found
+        //     is not searched again (with its "scraping" placeholder) every time RetroBat starts.
+        public bool MissingListExpired(string path)
+        {
+            if (!RetryMissingOnStart || !File.Exists(path)) return false;
+            if (RetryMissingDays == 0) return true;
+            // EN: the list's age is kept in a small "<list>.since" file (a date), not the file's own dates,
+            //     which Windows can carry over when a file is deleted and written again.
+            var since = path + ".since";
+            try
+            {
+                if (!File.Exists(since) || !DateTime.TryParse(File.ReadAllText(since).Trim(), null, System.Globalization.DateTimeStyles.RoundtripKind, out var t))
+                {
+                    File.WriteAllText(since, DateTime.UtcNow.ToString("o"));
+                    return false;
+                }
+                if ((DateTime.UtcNow - t.ToUniversalTime()).TotalDays < RetryMissingDays) return false;
+                File.WriteAllText(since, DateTime.UtcNow.ToString("o"));
+                return true;
+            }
+            catch { return false; }
+        }
         public bool RetryMissingOnStart => GetValue("RetryMissingOnStart", "true").Equals("true", StringComparison.OrdinalIgnoreCase);
         public bool MarqueeGlobalScraping => GetValue("MarqueeGlobalScraping", "false").Equals("true", StringComparison.OrdinalIgnoreCase);
         public string MPVScrapMediaType => GetValue("MPVScrapMediaType", "");
@@ -662,6 +685,7 @@ namespace RetroBatMarqueeManager.Infrastructure.Configuration
                 { "ScreenScraperQueueKeep", "3" },
                 { "MarqueeGlobalScraping", "false" },
                 { "RetryMissingOnStart", "true" },
+                { "RetryMissingDays", "30" },
                 { "AcceptedFormats", "png,jpg,jpeg,svg,mp4,gif" },
                 { "MinimizeToTray", "true" },
                 { "AutoStart", "false" },
@@ -1092,7 +1116,7 @@ namespace RetroBatMarqueeManager.Infrastructure.Configuration
                     "DmdEnabled", "DmdModel", "DmdExePath", "DmdMediaPath", "SystemCustomDMDPath", "DmdGameStartMediaPath", "DmdCompose", "DmdFormat", "DmdArguments", "DmdWidth", "DmdHeight", "DmdDotSize",
                     "ScreenNumber",
                     "pinballfx", "pinballfx2", "pinballfx3", "fpinball", "zaccariapinball", "custom1",
-                    "MPVScrapMediaType", "DMDScrapMediaType", "RetryMissingOnStart", "RetroBatExitGraceSeconds", "RetroBatProcessNames", "BackgroundFit", "UseRomsFolderBackgrounds", "BackgroundAnchor", "LogoAutoFit", "LogoMaxWidthPercent", "LogoMaxHeightPercent", "LogoAreaPercent", "BackgroundEffects", "EffectStars", "EffectMoon", "EffectFire", "EffectStrength", "ScreenScraperUser", "ScreenScraperPass", "ScreenScraperDevId", "ScreenScraperDevPassword", "MarqueeGlobalScraping", "ScreenScraperThreads",
+                    "MPVScrapMediaType", "DMDScrapMediaType", "RetryMissingOnStart", "RetryMissingDays", "RetroBatExitGraceSeconds", "RetroBatProcessNames", "BackgroundFit", "UseRomsFolderBackgrounds", "BackgroundAnchor", "LogoAutoFit", "LogoMaxWidthPercent", "LogoMaxHeightPercent", "LogoAreaPercent", "BackgroundEffects", "EffectStars", "EffectMoon", "EffectFire", "EffectStrength", "ScreenScraperUser", "ScreenScraperPass", "ScreenScraperDevId", "ScreenScraperDevPassword", "MarqueeGlobalScraping", "ScreenScraperThreads",
                     "ScreenScraperQueueLimit", "ScreenScraperQueueKeep",
                     "RetroAchievementsWebApiKey", "GenerateMarqueeVideoFolder", "FfmpegHwEncoding", "MarqueeRetroAchievementsOverlays", "RAFontFamily", "PrioritySource", "ArcadeItaliaUrl", "ArcadeItaliaMediaType", "SteamGridDbApiKey", "SteamGridDbMedia", "SteamMedia", "IgdbClientId", "IgdbClientSecret", "IgdbMedia", "MarqueeRetroAchievementsDisplayTarget",
                     "MpvRetroAchievementsOverlays", "DmdRetroAchievementsOverlays",

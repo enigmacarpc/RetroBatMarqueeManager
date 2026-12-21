@@ -631,11 +631,11 @@ namespace RetroBatMarqueeManager.Application.Services
                 lock (_failedLock)
                 {
                     if (!File.Exists(_failedPath)) return;
-                    if (_config.RetryMissingOnStart)
+                    if (_config.MissingListExpired(_failedPath))
                     {
-                    // EN: "Not found" results are retried at every app start: forget the saved list instead of loading it.
+                    // EN: the saved "not found" list is RetryMissingDays old: forget it so missing media is searched again.
                         File.Delete(_failedPath);
-                        _logger.LogInformation("[SteamGridDB] Cleared saved 'not found' list: missing media is searched again after each app start.");
+                        _logger.LogInformation("[SteamGridDB] Cleared saved 'not found' list: it was older than RetryMissingDays, so missing media is searched again.");
                         return;
                     }
                     var list = JsonSerializer.Deserialize<List<string>>(File.ReadAllText(_failedPath));
