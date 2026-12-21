@@ -8,6 +8,21 @@ namespace RetroBatMarqueeManager.Infrastructure.UI
     public class MarqueeForm : Form
     {
         public IntPtr RenderHandle => this.Handle;
+
+        // The marquee must never take keyboard/controller focus away from EmulationStation.
+        protected override bool ShowWithoutActivation => true;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                const int WS_EX_NOACTIVATE = 0x08000000;
+                const int WS_EX_TOOLWINDOW = 0x00000080;
+                var cp = base.CreateParams;
+                cp.ExStyle |= WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+                return cp;
+            }
+        }
         private int _targetScreen;
         private readonly Microsoft.Extensions.Logging.ILogger _logger;
 
@@ -48,8 +63,8 @@ namespace RetroBatMarqueeManager.Infrastructure.UI
             this.Size = screen.Bounds.Size;
             this.StartPosition = FormStartPosition.Manual;
             this.WindowState = FormWindowState.Normal; // Reset first
-            this.Bounds = screen.Bounds; // Force bounds
-            this.WindowState = FormWindowState.Maximized; // Ensure FULLSCREEN
+            this.Bounds = screen.Bounds; // Force bounds: borderless + full screen bounds is already full screen.
+            // Do not set WindowState = Maximized: maximizing calls ShowWindow(SW_MAXIMIZE), which activates the window and steals focus.
         }
     }
 }
