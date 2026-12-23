@@ -2309,6 +2309,12 @@ namespace RetroBatMarqueeManager.Application.Services
                         _logger.LogInformation($"[CACHE INVALID] Source image changed: {simpleName}");
                         offsetsMatch = false;
                     }
+                    // EN: The depth effect needs the logo layer on its own (OverlayPath). Marquees made before it existed are rebuilt once.
+                    if (offsetsMatch && !File.Exists(OverlayPath(targetPath)))
+                    {
+                        _logger.LogInformation($"[CACHE INVALID] No logo layer yet: {simpleName}");
+                        offsetsMatch = false;
+                    }
                     
                     if (offsetsMatch)
                     {
@@ -2564,6 +2570,9 @@ namespace RetroBatMarqueeManager.Application.Services
                     // FR: Sauvegarder les mÃ©tadonnÃ©es d'offsets pour les fichiers permanents (permet validation du cache au prochain chargement)
                     if (!isPreview)
                     {
+                        // EN: Same recipe without the background picture: everything drawn on top of it (fades, logo) on a transparent canvas.
+                        // The depth effect moves the background and lays this on top unchanged, so it never has to guess where the logo is.
+                        WriteOverlayLayer(args, targetPath, w, h);
                         SaveOffsetMetadata(targetPath, offsetX, offsetY, fanartScale, logoOffsetX, logoOffsetY, logoScale);
                         WriteSourceSignature(targetPath, fanartPath, logoPath, sigFit);
                     }
@@ -2775,6 +2784,34 @@ namespace RetroBatMarqueeManager.Application.Services
     }
 
     private static string SourceSignaturePath(string composedFilePath) => composedFilePath + ".src";
+
+    // EN: "<composed>.overlay.png": the marquee's layers above the background picture, on transparency.
+    private static string OverlayPath(string composedFilePath) => composedFilePath + ".overlay.png";
+
+    private void WriteOverlayLayer(List<string> composeArgs, string composedFilePath, int w, int h)
+    {
+        try
+        {
+            int first = composeArgs.IndexOf("-composite");          // end of "canvas + background picture"
+            if (first < 0 || composeArgs.Count < first + 2) return;
+            string outPath = OverlayPath(composedFilePath);
+            string tmp = outPath + ".tmp_" + DateTime.Now.Ticks + ".png";
+            var a = new List<string> { "-size", $"{w}x{h}", "xc:none" };
+            a.AddRange(composeArgs.GetRange(first + 1, composeArgs.Count - first - 2));   // every later step, minus the output path
+            a.Add(tmp);
+            var psi = new ProcessStartInfo
+            {
+                FileName = _config.IMPath, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+                CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(_config.IMPath)
+            };
+            foreach (var x in a) psi.ArgumentList.Add(x);
+            using var p = Process.Start(psi);
+            if (p == null) return;
+            p.WaitForExit(15000);
+            if (WaitForFile(tmp)) { File.Copy(tmp, outPath, true); File.Delete(tmp); }
+        }
+        catch (Exception ex) { _logger.LogWarning($"Logo layer for depth effect not written: {ex.Message}"); }
+    }
 
     private bool SourceSignatureMatches(string composedFilePath, string fanartPath, string logoPath, string fit)
     {
