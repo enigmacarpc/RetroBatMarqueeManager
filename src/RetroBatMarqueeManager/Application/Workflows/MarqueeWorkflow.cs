@@ -12,7 +12,7 @@ using Microsoft.Extensions.Logging;
 
 namespace RetroBatMarqueeManager.Application.Workflows
 {
-    public class MarqueeWorkflow : IMarqueeWorkFlow, IDisposable
+    public partial class MarqueeWorkflow : IMarqueeWorkFlow, IDisposable
     {
         private readonly IConfigService _config;
         private readonly ImageConversionService _imageService;
@@ -144,6 +144,7 @@ namespace RetroBatMarqueeManager.Application.Workflows
             _inputService.OnDeleteLogo += HandleDeleteLogo;
             _inputService.OnCycleFit += HandleCycleFit;
             _inputService.OnToggleEffects += HandleToggleEffects;
+            _inputService.OnToggleDepth += HandleToggleDepth;
             _inputService.OnTrimEnd += () => HandleTrimCommand(false);
             _inputService.OnDiscardScrape += HandleDiscardScrape;
             
@@ -1238,6 +1239,9 @@ namespace RetroBatMarqueeManager.Application.Workflows
                     break;
                 case "system-selected":
                     await HandleSystemSelected(param1, token);
+                    break;
+                case "build-all-marquees":
+                    StartBuildAllMarquees(param1);
                     break;
                 case "game-start":
                     await HandleGameStart(param1, param2, param3);

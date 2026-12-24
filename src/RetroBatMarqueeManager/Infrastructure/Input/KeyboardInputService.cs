@@ -18,6 +18,8 @@ namespace RetroBatMarqueeManager.Infrastructure.Input
         public event Action? OnDiscardScrape;
         public event Action? OnDeleteLogo;
         public event Action? OnToggleEffects;
+        public event Action? OnToggleDepth;
+        private bool _was3Down = false;
         private bool _wasEDown = false;
         public event Action? OnCycleFit;
         private bool _wasFDown = false;
@@ -100,6 +102,15 @@ namespace RetroBatMarqueeManager.Infrastructure.Input
                 _lastInputTime = DateTime.Now;
             }
             _wasEDown = isEDown;
+
+            // EN: Ctrl+3 = 3D depth effect on or off for the current game (one-shot).
+            bool is3Down = (GetAsyncKeyState(0x33) & 0x8000) != 0 || (GetAsyncKeyState(0x63) & 0x8000) != 0; // VK_3 / numpad 3
+            if (ctrlPressed && !altPressed && !shiftPressed && is3Down && !_was3Down)
+            {
+                OnToggleDepth?.Invoke();
+                _lastInputTime = DateTime.Now;
+            }
+            _was3Down = is3Down;
             
             // EN: Check Ctrl+V for video adjustment mode (before other checks)
             // FR: Vérifier Ctrl+V pour mode ajustement vidéo (avant autres vérifications)
