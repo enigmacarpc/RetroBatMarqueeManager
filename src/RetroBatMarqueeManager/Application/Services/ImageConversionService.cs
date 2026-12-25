@@ -2195,6 +2195,48 @@ namespace RetroBatMarqueeManager.Application.Services
         private const int MaxLogoSide = 3000;
         private readonly object _shrinkLock = new();
 
+        // EN: A usable shrunk logo: a whole PNG no bigger than 2000 px a side (a cut-off copy keeps the original's huge size in its header).
+        private static bool SmallLogoOk(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return false;
+                var fi = new FileInfo(path);
+                if (fi.Length < 100) return false;
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                var head = new byte[24];
+                if (fs.Read(head, 0, 24) < 24 || head[1] != 0x50) return false;
+                int w = (head[16] << 24) | (head[17] << 16) | (head[18] << 8) | head[19];
+                int h = (head[20] << 24) | (head[21] << 16) | (head[22] << 8) | head[23];
+                if (w <= 0 || h <= 0 || w > 2000 || h > 2000) return false;
+                var tail = new byte[12];                       // EN: a whole PNG ends with the IEND chunk
+                fs.Seek(-12, SeekOrigin.End);
+                if (fs.Read(tail, 0, 12) < 12) return false;
+                return tail[4] == (byte)'I' && tail[5] == (byte)'E' && tail[6] == (byte)'N' && tail[7] == (byte)'D';
+            }
+            catch { return false; }
+        }
+
+        private static bool ShrinkWithGdi(string src, string dst)
+        {
+            try
+            {
+                using var img = Image.FromFile(src);
+                double k = Math.Min(2000.0 / img.Width, 2000.0 / img.Height);
+                int w = Math.Max(1, (int)(img.Width * k)), h = Math.Max(1, (int)(img.Height * k));
+                using var bmp = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.Clear(Color.Transparent);
+                    g.DrawImage(img, new Rectangle(0, 0, w, h));
+                }
+                bmp.Save(dst, System.Drawing.Imaging.ImageFormat.Png);
+                return true;
+            }
+            catch { return false; }
+        }
+
         private string ShrinkOversizedLogo(string logoPath)
         {
             try
@@ -2215,11 +2257,12 @@ namespace RetroBatMarqueeManager.Application.Services
                 string dir = Path.Combine(_config.CachePath, "_logo_small");
                 Directory.CreateDirectory(dir);
                 string small = Path.Combine(dir, key + ".png");
-                if (File.Exists(small) && new FileInfo(small).Length > 0) return small;
+                if (SmallLogoOk(small)) return small;
 
                 lock (_shrinkLock)
                 {
-                    if (File.Exists(small) && new FileInfo(small).Length > 0) return small;
+                    if (SmallLogoOk(small)) return small;
+                    try { if (File.Exists(small)) { File.Delete(small); _logger.LogWarning($"[Logo] Damaged shrunk copy replaced: {small}"); } } catch { }
                     string tmp = small + ".tmp.png";
                     var psi = new ProcessStartInfo
                     {
@@ -2237,7 +2280,13 @@ namespace RetroBatMarqueeManager.Application.Services
                     if (proc == null) return logoPath;
                     var err = proc.StandardError.ReadToEndAsync();
                     if (!proc.WaitForExit(60000)) { try { proc.Kill(); } catch { } return logoPath; }
-                    if (File.Exists(tmp) && new FileInfo(tmp).Length > 0)
+                    if (proc.ExitCode != 0 || !SmallLogoOk(tmp))
+                    {
+                        // EN: ImageMagick can run out of memory on a huge logo and leave a cut-off file: never keep that.
+                        try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                        if (ShrinkWithGdi(logoPath, tmp)) _logger.LogInformation($"[Logo] Shrunk {Path.GetFileName(logoPath)} without ImageMagick.");
+                    }
+                    if (SmallLogoOk(tmp))
                     {
                         File.Move(tmp, small, true);
                         _logger.LogInformation($"[Logo] Oversized logo {w}x{h} shrunk for composition: {Path.GetFileName(logoPath)} -> {small}");
