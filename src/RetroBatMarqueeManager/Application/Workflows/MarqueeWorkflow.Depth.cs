@@ -48,7 +48,34 @@ namespace RetroBatMarqueeManager.Application.Workflows
             var marquee = _currentMarqueePath;
             if (string.IsNullOrEmpty(marquee) || !marquee.Contains("_composed", StringComparison.OrdinalIgnoreCase)) return;
             if (!File.Exists(Path.Combine(DepthToolDir, "Depth_Prep.bat"))) return;
-            EnqueueDepth(new DepthJob("--refresh", marquee, system, romName, _currentGameTitle ?? _currentGameName ?? romName, _currentGameRom ?? ""));
+            var job = new DepthJob("--refresh", marquee, system, romName, _currentGameTitle ?? _currentGameName ?? romName, _currentGameRom ?? "");
+            if (!HasDepthPack(marquee)) return;   // EN: no 3D for this game: nothing to rebuild
+            int ahead = EnqueueDepth(job);
+            if (ahead > 0) ShowOsd($"3D: rebuild queued ({ahead} ahead, about a minute each)");
+            else if (ahead == 0) ShowOsd("3D: rebuilding (about a minute)...");
+        }
+
+        // EN: the 3D file for a marquee: medias\depth\<system>\<game>.pack.png, the game named as the prep tool names it.
+        private static bool HasDepthPack(string marquee)
+        {
+            try
+            {
+                string sys = Path.GetFileName(Path.GetDirectoryName(marquee) ?? "");
+                string name = Path.GetFileName(marquee);
+                foreach (var suf in new[] { "-marquee_composed.png", "-nologo_composed.png", "-wheel_composed.png", "_composed.png", "-marquee_composed.fx.mp4", "-nologo_composed.fx.mp4", "-wheel_composed.fx.mp4", "_composed.fx.mp4" })
+                    if (name.EndsWith(suf, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string stem = name.Substring(0, name.Length - suf.Length);
+                        // EN: same rule as the prep tool: each UTF-8 byte that isn't an ASCII letter, digit, space, - or _ becomes _
+                        var sb = new StringBuilder();
+                        foreach (byte b in Encoding.UTF8.GetBytes(stem))
+                            sb.Append(b < 128 && (char.IsLetterOrDigit((char)b) || b == ' ' || b == '-' || b == '_') ? (char)b : '_');
+                        stem = sb.ToString();
+                        return File.Exists(Path.Combine(DepthDir, sys, stem + ".pack.png")) || File.Exists(Path.Combine(DepthDir, sys.ToLowerInvariant(), stem + ".pack.png"));
+                    }
+            }
+            catch { }
+            return true;   // EN: unsure: let the tool decide
         }
 
         // EN: returns how many jobs are ahead of this one, or -1 if the same job is already waiting.
@@ -56,9 +83,12 @@ namespace RetroBatMarqueeManager.Application.Workflows
         {
             lock (_depthLock)
             {
-                if (_depthQueue.Any(j => j.Mode == job.Mode && string.Equals(j.Marquee, job.Marquee, StringComparison.OrdinalIgnoreCase))) return -1;
-                // EN: a rebuild waiting for the same game is covered by a Ctrl+3 on it, and the other way round
-                _depthQueue.RemoveAll(j => string.Equals(j.System, job.System, StringComparison.OrdinalIgnoreCase) && j.RomName == job.RomName && j.Mode == "--refresh");
+                bool Same(DepthJob j) => string.Equals(j.System, job.System, StringComparison.OrdinalIgnoreCase) && j.RomName == job.RomName;
+                if (job.Mode == "--toggle" && _depthQueue.Any(j => Same(j) && j.Mode == "--toggle")) return -1;
+                // EN: a rebuild already waiting for this game is replaced by the newer one (Ctrl+D pressed twice = one rebuild
+                //     of the marquee as it is now), and a Ctrl+3 waiting for the game already covers a rebuild.
+                if (job.Mode == "--refresh" && _depthQueue.Any(j => Same(j) && j.Mode == "--toggle")) return -1;
+                _depthQueue.RemoveAll(j => Same(j) && j.Mode == "--refresh");
                 int ahead = _depthQueue.Count + (_depthWorking ? 1 : 0);
                 _depthQueue.Add(job);
                 if (!_depthWorking) { _depthWorking = true; _ = Task.Run(DepthWorkerAsync); }
