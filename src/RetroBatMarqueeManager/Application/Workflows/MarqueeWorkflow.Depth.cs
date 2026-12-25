@@ -78,6 +78,25 @@ namespace RetroBatMarqueeManager.Application.Workflows
             return true;   // EN: unsure: let the tool decide
         }
 
+        // EN: Ctrl+D took the logo off: wait 2 minutes, and rebuild the 3D without the logo only if it is still off by then
+        //     (putting it back within that time was just a peek: nothing is rebuilt).
+        private static readonly TimeSpan LogoPeekGrace = TimeSpan.FromMinutes(2);
+        private async void RefreshDepthAfterGrace(string system, string romName)
+        {
+            var marquee = _currentMarqueePath;
+            string title = _currentGameTitle ?? _currentGameName ?? romName, rom = _currentGameRom ?? "";
+            if (string.IsNullOrEmpty(marquee) || !marquee.Contains("_composed", StringComparison.OrdinalIgnoreCase) || !HasDepthPack(marquee)) return;
+            try
+            {
+                await Task.Delay(LogoPeekGrace);
+                if (!_scrapeOverrides.IsNoLogo(system, romName)) { _logger.LogInformation($"[Depth] Logo back on {romName} within the grace time: 3D left as it is."); return; }
+                if (!File.Exists(marquee)) return;
+                int ahead = EnqueueDepth(new DepthJob("--refresh", marquee, system, romName, title, rom));
+                _logger.LogInformation($"[Depth] Logo still off on {romName} after {LogoPeekGrace.TotalMinutes:0} minutes: rebuilding its 3D without it ({ahead} ahead).");
+            }
+            catch (Exception ex) { _logger.LogError($"[Depth] Grace rebuild failed: {ex.Message}"); }
+        }
+
         // EN: returns how many jobs are ahead of this one, or -1 if the same job is already waiting.
         private int EnqueueDepth(DepthJob job)
         {
