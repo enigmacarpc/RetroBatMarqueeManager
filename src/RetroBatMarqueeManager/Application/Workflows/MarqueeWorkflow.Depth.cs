@@ -17,10 +17,15 @@ namespace RetroBatMarqueeManager.Application.Workflows
         private static string PluginDir => AppDomain.CurrentDomain.BaseDirectory;
         private static string DepthDir => Path.Combine(PluginDir, "medias", "depth");
         private static string DepthToolDir => Path.Combine(PluginDir, "tools", "depth");
-        private int _depthBusy;
+        // EN: 3D jobs (Ctrl+3 and the automatic rebuilds) wait in a queue and run one after another, so you can press
+        //     Ctrl+3 on one game, move on, press it on the next, and so on.
+        private sealed record DepthJob(string Mode, string Marquee, string System, string RomName, string Title, string Rom);
+        private readonly List<DepthJob> _depthQueue = new();
+        private readonly object _depthLock = new();
+        private bool _depthWorking;
 
         // EN: Ctrl+3 - turn the depth effect on (builds it now, even for games the automatic grading left still) or off for this game.
-        private async void HandleToggleDepth()
+        private void HandleToggleDepth()
         {
             _logger.LogInformation("[Depth] Ctrl+3 received.");
             if (!TryGetCurrentGame(out var system, out var romName, "Ctrl+3")) return;
@@ -30,56 +35,69 @@ namespace RetroBatMarqueeManager.Application.Workflows
                 ShowOsd("3D: this marquee isn't one the plugin built, so it can't be made 3D");
                 return;
             }
-            var bat = Path.Combine(DepthToolDir, "Depth_Prep.bat");
-            if (!File.Exists(bat)) { ShowOsd("3D: the depth tool isn't installed"); return; }
-            if (Interlocked.Exchange(ref _depthBusy, 1) == 1) { ShowOsd("3D: still working on the last one..."); return; }
-
-            string title = _currentGameTitle ?? _currentGameName ?? romName;
-            string rom = _currentGameRom ?? "";
-            try
-            {
-                ShowOsd("3D: working on it (about a minute)...");
-                string result = await Task.Run(() => RunDepthTool(bat, marquee));
-                _logger.LogInformation($"[Depth] {romName} ({system}): {result}");
-                // EN: show the result on the marquee if the same game is still selected
-                if (!_gameRunning && string.Equals(_currentGameSystem, system, StringComparison.OrdinalIgnoreCase) &&
-                    TryGetCurrentGame(out _, out var nowRom, "Ctrl+3") && nowRom == romName)
-                {
-                    await HandleGameSelected(system, title, rom);
-                    ShowOsd("3D: " + result);
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError($"[Depth] Ctrl+3 failed: {ex.Message}");
-                ShowOsd("3D: something went wrong (see the log)");
-            }
-            finally { Interlocked.Exchange(ref _depthBusy, 0); }
+            if (!File.Exists(Path.Combine(DepthToolDir, "Depth_Prep.bat"))) { ShowOsd("3D: the depth tool isn't installed"); return; }
+            int ahead = EnqueueDepth(new DepthJob("--toggle", marquee, system, romName, _currentGameTitle ?? _currentGameName ?? romName, _currentGameRom ?? ""));
+            if (ahead < 0) ShowOsd("3D: this game is already in the queue");
+            else ShowOsd(ahead == 0 ? "3D: working on it (about a minute)..." : $"3D: queued ({ahead} ahead, about a minute each)");
         }
 
         // EN: After Ctrl+D, Ctrl+F, Ctrl+I or Ctrl+Shift+R changed the marquee, a game that had the 3D effect gets it rebuilt
         //     from the new marquee in the background (about a minute); until then the plain marquee shows.
-        private async void RefreshDepthIfMoving(string system, string romName)
+        private void RefreshDepthIfMoving(string system, string romName)
         {
             var marquee = _currentMarqueePath;
-            var bat = Path.Combine(DepthToolDir, "Depth_Prep.bat");
-            if (string.IsNullOrEmpty(marquee) || !marquee.Contains("_composed", StringComparison.OrdinalIgnoreCase) || !File.Exists(bat)) return;
-            if (Interlocked.Exchange(ref _depthBusy, 1) == 1) { _logger.LogInformation("[Depth] Busy; the 3D refresh is left for the next prep run."); return; }
-            string title = _currentGameTitle ?? _currentGameName ?? romName;
-            string rom = _currentGameRom ?? "";
-            try
+            if (string.IsNullOrEmpty(marquee) || !marquee.Contains("_composed", StringComparison.OrdinalIgnoreCase)) return;
+            if (!File.Exists(Path.Combine(DepthToolDir, "Depth_Prep.bat"))) return;
+            EnqueueDepth(new DepthJob("--refresh", marquee, system, romName, _currentGameTitle ?? _currentGameName ?? romName, _currentGameRom ?? ""));
+        }
+
+        // EN: returns how many jobs are ahead of this one, or -1 if the same job is already waiting.
+        private int EnqueueDepth(DepthJob job)
+        {
+            lock (_depthLock)
             {
-                string result = await Task.Run(() => RunDepthTool(bat, marquee, "--refresh"));
-                _logger.LogInformation($"[Depth] Refresh {romName} ({system}): {result}");
-                if (result.StartsWith("3D updated") && !_gameRunning && string.Equals(_currentGameSystem, system, StringComparison.OrdinalIgnoreCase) &&
-                    TryGetCurrentGame(out _, out var nowRom, "refresh") && nowRom == romName)
+                if (_depthQueue.Any(j => j.Mode == job.Mode && string.Equals(j.Marquee, job.Marquee, StringComparison.OrdinalIgnoreCase))) return -1;
+                // EN: a rebuild waiting for the same game is covered by a Ctrl+3 on it, and the other way round
+                _depthQueue.RemoveAll(j => string.Equals(j.System, job.System, StringComparison.OrdinalIgnoreCase) && j.RomName == job.RomName && j.Mode == "--refresh");
+                int ahead = _depthQueue.Count + (_depthWorking ? 1 : 0);
+                _depthQueue.Add(job);
+                if (!_depthWorking) { _depthWorking = true; _ = Task.Run(DepthWorkerAsync); }
+                _logger.LogInformation($"[Depth] Queued {job.Mode} for {job.RomName} ({job.System}); {ahead} ahead.");
+                return ahead;
+            }
+        }
+
+        private async Task DepthWorkerAsync()
+        {
+            var bat = Path.Combine(DepthToolDir, "Depth_Prep.bat");
+            while (true)
+            {
+                DepthJob job;
+                lock (_depthLock)
                 {
-                    await HandleGameSelected(system, title, rom);
-                    ShowOsd("3D: updated");
+                    if (_depthQueue.Count == 0) { _depthWorking = false; return; }
+                    job = _depthQueue[0]; _depthQueue.RemoveAt(0);
+                }
+                try
+                {
+                    while (_gameRunning) await Task.Delay(5000);   // EN: never compete with a running game
+                    string result = RunDepthTool(bat, job.Marquee, job.Mode);
+                    _logger.LogInformation($"[Depth] {job.Mode} {job.RomName} ({job.System}): {result}");
+                    bool show = job.Mode == "--toggle" || result.StartsWith("3D updated");
+                    if (!show) continue;
+                    if (!_gameRunning && string.Equals(_currentGameSystem, job.System, StringComparison.OrdinalIgnoreCase) &&
+                        TryGetCurrentGame(out _, out var nowRom, "3D queue") && nowRom == job.RomName)
+                    {
+                        await HandleGameSelected(job.System, job.Title, job.Rom);   // EN: still on that game: show it now
+                        ShowOsd("3D: " + result);
+                    }
+                    else if (!_gameRunning) ShowOsd($"3D ready: {job.Title}");
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError($"[Depth] {job.RomName} failed: {ex.Message}");
                 }
             }
-            catch (Exception ex) { _logger.LogError($"[Depth] Refresh failed: {ex.Message}"); }
-            finally { Interlocked.Exchange(ref _depthBusy, 0); }
         }
 
         private string RunDepthTool(string bat, string marquee, string mode = "--toggle")
