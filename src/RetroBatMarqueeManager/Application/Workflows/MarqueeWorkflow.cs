@@ -71,6 +71,7 @@ namespace RetroBatMarqueeManager.Application.Workflows
 
         private readonly ScrapeOverrideService _scrapeOverrides;
         private readonly SteamGridDbScraperService _steamGridDb;
+        private readonly SteamScraperService _steamScraper;
 
         public MarqueeWorkflow(
             IConfigService config, 
@@ -85,6 +86,7 @@ namespace RetroBatMarqueeManager.Application.Workflows
             IScraperManager scraperManager,
             ScrapeOverrideService scrapeOverrides,
             SteamGridDbScraperService steamGridDb,
+            SteamScraperService steamScraper,
             IOverlayTemplateService templateService,
             ILogger<MarqueeWorkflow> logger,
             RetroAchievementsService? raService = null)
@@ -92,6 +94,7 @@ namespace RetroBatMarqueeManager.Application.Workflows
             _config = config;
             _scrapeOverrides = scrapeOverrides;
             _steamGridDb = steamGridDb;
+            _steamScraper = steamScraper;
             _imageService = imageService;
             _mpv = mpv;
             _marqueeFinder = marqueeFinder;
@@ -252,15 +255,18 @@ namespace RetroBatMarqueeManager.Application.Workflows
             try
             {
                 string title = _currentGameTitle ?? _currentGameName ?? romName;
-                ShowOsd("SteamGridDB: loading backgrounds...");
+                ShowOsd("Loading backgrounds...");
+                var steamTask = _steamScraper.ListSteamHeroesAsync(system, title, romName, _currentGameRom);
                 var (items, error) = await _steamGridDb.ListHeroesAsync(system, title, romName);
+                // EN: Steam's own pictures (the current one and the older original, when they differ) come first.
+                try { items.InsertRange(0, await steamTask); } catch (Exception ex) { _logger.LogWarning($"[Steam] Backgrounds not listed: {ex.Message}"); }
                 if (items.Count == 0)
                 {
                     ShowOsd(error ?? "SteamGridDB: no backgrounds found");
                     return;
                 }
 
-                var list = items.Select(i => (i.ThumbUrl, $"{(i.Animated ? "ANIMATED  " : "")}{i.Width}x{i.Height}  score {i.Score}", i.Animated)).ToList();
+                var list = items.Select(i => (i.ThumbUrl, !string.IsNullOrEmpty(i.Label) ? i.Label : $"{(i.Animated ? "ANIMATED  " : "")}{i.Width}x{i.Height}  score {i.Score}", i.Animated)).ToList();
                 int index = await Task.Run(() => HeroPickerDialog.Pick(title, list));
                 if (index < 0 || index >= items.Count) { _logger.LogInformation("[Overrides] Background choice cancelled."); return; }
 

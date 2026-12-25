@@ -366,6 +366,129 @@ namespace RetroBatMarqueeManager.Application.Services
             }
         }
 
+        // ------------------------------------------------------------------ backgrounds for the picker (Ctrl+Shift+R)
+
+        /// <summary>
+        /// EN: Steam's own backgrounds for the picker: the current library hero (from Steam's store data) and the older
+        ///     original that often still sits at the plain address .../apps/{id}/library_hero.jpg. A picture is offered only
+        ///     if it exists, isn't nearly empty and differs from the others. Some games have neither.
+        /// </summary>
+        public async Task<List<SteamGridDbScraperService.HeroCandidate>> ListSteamHeroesAsync(string systemName, string gameName, string romName, string? romPath)
+        {
+            var result = new List<SteamGridDbScraperService.HeroCandidate>();
+            int? appId = null;
+            try
+            {
+                var ov = _overrides.Get(systemName, romName);
+                appId = ov?.NumericIdFor(Name) ?? AppIdFromRom(romPath);
+                if (appId == null)
+                {
+                    await _apiGate.WaitAsync();
+                    try { appId = await FindAppIdAsync(gameName, ov); }
+                    finally { _apiGate.Release(); }
+                }
+            }
+            catch (Exception ex) { _logger.LogInformation($"[Steam] No Steam app found for the picker: {ex.Message}"); }
+            if (appId == null) return result;
+
+            var urls = new List<(string Url, string Label)>();
+            string? current = await CurrentHeroUrlAsync(appId.Value);
+            if (current != null) urls.Add((current, "STEAM  current"));
+            urls.Add(($"https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{appId.Value}/library_hero.jpg", "STEAM  original"));
+            urls.Add(($"https://cdn.cloudflare.steamstatic.com/steam/apps/{appId.Value}/library_hero.jpg", "STEAM  original"));
+
+            var seen = new HashSet<string>();
+            foreach (var (url, label) in urls)
+            {
+                try
+                {
+                    using var resp = await _http.GetAsync(url);
+                    if (!resp.IsSuccessStatusCode) continue;
+                    var type = resp.Content.Headers.ContentType?.MediaType ?? "";
+                    if (!type.StartsWith("image/", StringComparison.OrdinalIgnoreCase)) continue;
+                    var bytes = await resp.Content.ReadAsByteArrayAsync();
+                    if (bytes.Length < 20000) continue;                         // EN: a nearly empty (blank) picture
+                    string hash = Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(bytes));
+                    if (!seen.Add(hash)) continue;                              // EN: same picture as one already offered
+                    var (w, h) = JpegSize(bytes);
+                    string ext = type.Contains("png", StringComparison.OrdinalIgnoreCase) ? "png" : "jpg";
+                    result.Add(new SteamGridDbScraperService.HeroCandidate
+                    {
+                        Url = url, ThumbUrl = url, Ext = AcceptedExtension(ext) ?? ext, Width = w, Height = h,
+                        Label = w > 0 ? $"{label}  {w}x{h}" : label
+                    });
+                }
+                catch (Exception ex) { _logger.LogDebug($"[Steam] {url}: {ex.Message}"); }
+            }
+            // EN: when only the original exists, it is simply Steam's picture
+            if (result.Count == 1 && current == null) result[0].Label = result[0].Label!.Replace("original", "hero");
+            _logger.LogInformation($"[Steam] {result.Count} Steam background(s) for the picker (app id {appId.Value}).");
+            return result;
+        }
+
+        // EN: Windows games added from Steam are usually .url shortcuts holding steam://rungameid/<id>.
+        private static int? AppIdFromRom(string? romPath)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(romPath) || !File.Exists(romPath)) return null;
+                var fi = new FileInfo(romPath);
+                if (fi.Length > 64 * 1024) return null;
+                var m = Regex.Match(File.ReadAllText(romPath), @"steam://(?:rungameid|run)/(\d+)", RegexOptions.IgnoreCase);
+                return m.Success && int.TryParse(m.Groups[1].Value, out var id) ? id : null;
+            }
+            catch { return null; }
+        }
+
+        // EN: Steam's store data names the current hero file, which can sit under a newer path than the plain one.
+        private async Task<string?> CurrentHeroUrlAsync(int appId)
+        {
+            try
+            {
+                string input = "{\"ids\":[{\"appid\":" + appId + "}],\"context\":{\"language\":\"english\",\"country_code\":\"US\"},\"data_request\":{\"include_assets\":true}}";
+                string url = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json=" + Uri.EscapeDataString(input);
+                using var resp = await _http.GetAsync(url);
+                if (!resp.IsSuccessStatusCode) return null;
+                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+                if (!doc.RootElement.TryGetProperty("response", out var r) || !r.TryGetProperty("store_items", out var items) || items.GetArrayLength() == 0) return null;
+                var item = items[0];
+                if (!item.TryGetProperty("assets", out var assets)) return null;
+                string? file = assets.TryGetProperty("library_hero_2x", out var h2) ? h2.GetString() : null;
+                if (string.IsNullOrEmpty(file)) file = assets.TryGetProperty("library_hero", out var h1) ? h1.GetString() : null;
+                if (string.IsNullOrEmpty(file)) return null;
+                string fmt = assets.TryGetProperty("asset_url_format", out var f) ? (f.GetString() ?? "") : "";
+                string path = fmt.Contains("${FILENAME}") ? fmt.Replace("${FILENAME}", file) : $"steam/apps/{appId}/{file}";
+                return "https://shared.akamai.steamstatic.com/store_item_assets/" + path.TrimStart('/');
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug($"[Steam] Store data for app {appId}: {ex.Message}");
+                return null;
+            }
+        }
+
+        // EN: Width and height from a JPEG's frame header (0,0 if not found).
+        private static (int, int) JpegSize(byte[] b)
+        {
+            try
+            {
+                if (b.Length > 24 && b[0] == 0x89 && b[1] == 0x50) // PNG
+                    return ((b[16] << 24) | (b[17] << 16) | (b[18] << 8) | b[19], (b[20] << 24) | (b[21] << 16) | (b[22] << 8) | b[23]);
+                int i = 2;
+                while (i + 9 < b.Length)
+                {
+                    if (b[i] != 0xFF) { i++; continue; }
+                    byte m = b[i + 1];
+                    int len = (b[i + 2] << 8) | b[i + 3];
+                    if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC)
+                        return ((b[i + 7] << 8) | b[i + 8], (b[i + 5] << 8) | b[i + 6]);
+                    i += 2 + len;
+                }
+            }
+            catch { }
+            return (0, 0);
+        }
+
         // ------------------------------------------------------------------ Steam image CDN
 
         private static string[] FileNames(Asset asset) =>
