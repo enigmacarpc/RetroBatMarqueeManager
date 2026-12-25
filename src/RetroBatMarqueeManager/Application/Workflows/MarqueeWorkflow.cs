@@ -341,7 +341,9 @@ namespace RetroBatMarqueeManager.Application.Workflows
             _logger.LogInformation($"[Overrides] Logo {(removed ? "removed" : "restored")} for '{romName}' ({system}).");
             await HandleGameSelected(system, _currentGameTitle ?? _currentGameName ?? romName, _currentGameRom ?? "");
             ShowOsd(removed ? "Logo removed (Ctrl+D again to restore)" : "Logo restored");
-            RefreshDepthIfMoving(system, romName);
+            // EN: taking the logo off is often just a peek behind it: the 3D is left alone (the plain picture shows meanwhile).
+            //     Putting it back rebuilds the 3D only if it was made without the logo. To keep it off for good, press Ctrl+3.
+            if (!removed) RefreshDepthIfMoving(system, romName);
         }
 
         // EN: Ctrl+F - cycle the background fit for this game only: width -> cover -> stretch -> contain.
