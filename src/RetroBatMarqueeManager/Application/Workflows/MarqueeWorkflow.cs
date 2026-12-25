@@ -319,6 +319,7 @@ namespace RetroBatMarqueeManager.Application.Workflows
 
                 await HandleGameSelected(system, title, _currentGameRom ?? "");
                 ShowOsd(osd);
+                if (target != null && !animatedPick) RefreshDepthIfMoving(system, romName);
             }
             catch (Exception ex)
             {
@@ -340,6 +341,7 @@ namespace RetroBatMarqueeManager.Application.Workflows
             _logger.LogInformation($"[Overrides] Logo {(removed ? "removed" : "restored")} for '{romName}' ({system}).");
             await HandleGameSelected(system, _currentGameTitle ?? _currentGameName ?? romName, _currentGameRom ?? "");
             ShowOsd(removed ? "Logo removed (Ctrl+D again to restore)" : "Logo restored");
+            RefreshDepthIfMoving(system, romName);
         }
 
         // EN: Ctrl+F - cycle the background fit for this game only: width -> cover -> stretch -> contain.
@@ -352,6 +354,7 @@ namespace RetroBatMarqueeManager.Application.Workflows
             _logger.LogInformation($"[Overrides] Background fit for '{romName}' ({system}): {mode}{(isDefault ? " (default)" : "")}");
             await HandleGameSelected(system, _currentGameTitle ?? _currentGameName ?? romName, _currentGameRom ?? "");
             ShowOsd($"Background fit: {mode}{(isDefault ? " (default)" : "")}");
+            RefreshDepthIfMoving(system, romName);
         }
 
         // EN: Ctrl+E - animated effects (stars, moon, fire) on or off for the selected game.
@@ -391,6 +394,7 @@ namespace RetroBatMarqueeManager.Application.Workflows
                 var target = _scrapeOverrides.ReplaceMedia(system, romName, pick.File, pick.IsBackground);
                 await HandleGameSelected(system, _currentGameTitle ?? _currentGameName ?? romName, _currentGameRom ?? "");
                 ShowOsd(target != null ? (pick.IsBackground ? "Background replaced" : "Logo replaced") : "Could not use that image");
+                if (target != null) RefreshDepthIfMoving(system, romName);
             }
             catch (Exception ex)
             {

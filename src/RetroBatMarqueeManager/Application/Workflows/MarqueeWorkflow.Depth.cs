@@ -57,9 +57,34 @@ namespace RetroBatMarqueeManager.Application.Workflows
             finally { Interlocked.Exchange(ref _depthBusy, 0); }
         }
 
-        private string RunDepthTool(string bat, string marquee)
+        // EN: After Ctrl+D, Ctrl+F, Ctrl+I or Ctrl+Shift+R changed the marquee, a game that had the 3D effect gets it rebuilt
+        //     from the new marquee in the background (about a minute); until then the plain marquee shows.
+        private async void RefreshDepthIfMoving(string system, string romName)
         {
-            var psi = new ProcessStartInfo("cmd.exe", $"/c \"\"{bat}\" --toggle \"{marquee}\"\"")
+            var marquee = _currentMarqueePath;
+            var bat = Path.Combine(DepthToolDir, "Depth_Prep.bat");
+            if (string.IsNullOrEmpty(marquee) || !marquee.Contains("_composed", StringComparison.OrdinalIgnoreCase) || !File.Exists(bat)) return;
+            if (Interlocked.Exchange(ref _depthBusy, 1) == 1) { _logger.LogInformation("[Depth] Busy; the 3D refresh is left for the next prep run."); return; }
+            string title = _currentGameTitle ?? _currentGameName ?? romName;
+            string rom = _currentGameRom ?? "";
+            try
+            {
+                string result = await Task.Run(() => RunDepthTool(bat, marquee, "--refresh"));
+                _logger.LogInformation($"[Depth] Refresh {romName} ({system}): {result}");
+                if (result.StartsWith("3D updated") && !_gameRunning && string.Equals(_currentGameSystem, system, StringComparison.OrdinalIgnoreCase) &&
+                    TryGetCurrentGame(out _, out var nowRom, "refresh") && nowRom == romName)
+                {
+                    await HandleGameSelected(system, title, rom);
+                    ShowOsd("3D: updated");
+                }
+            }
+            catch (Exception ex) { _logger.LogError($"[Depth] Refresh failed: {ex.Message}"); }
+            finally { Interlocked.Exchange(ref _depthBusy, 0); }
+        }
+
+        private string RunDepthTool(string bat, string marquee, string mode = "--toggle")
+        {
+            var psi = new ProcessStartInfo("cmd.exe", $"/c \"\"{bat}\" {mode} \"{marquee}\"\"")
             {
                 WorkingDirectory = DepthToolDir,
                 CreateNoWindow = true,
