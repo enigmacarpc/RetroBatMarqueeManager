@@ -94,7 +94,7 @@ namespace RetroBatMarqueeManager.Application.Services
                 if (!_pending.Add(key)) return Task.FromResult<string?>(null); // already running
             }
 
-            _ = Task.Run(() => ScrapeInBackgroundAsync(systemName, gameName, romName, needHero, needLogo));
+            _ = Task.Run(() => ScrapeInBackgroundAsync(systemName, gameName, romName, needHero, needLogo, gamePath));
             return Task.FromResult<string?>(null);
         }
 
@@ -203,7 +203,7 @@ namespace RetroBatMarqueeManager.Application.Services
 
         // ------------------------------------------------------------------ background work
 
-        private async Task ScrapeInBackgroundAsync(string systemName, string gameName, string romName, bool needHero, bool needLogo)
+        private async Task ScrapeInBackgroundAsync(string systemName, string gameName, string romName, bool needHero, bool needLogo, string? romPath = null)
         {
             string? resultPath = null;
             bool gateHeld = false;
@@ -218,7 +218,7 @@ namespace RetroBatMarqueeManager.Application.Services
                 var ov = _overrides.Get(systemName, romName);
                 if (ov != null && ov.HasDataFor(Name)) _overrides.MarkTried(Name, systemName, romName);
 
-                int? appId = ov?.NumericIdFor(Name) ?? await FindAppIdAsync(gameName, ov);
+                int? appId = ov?.NumericIdFor(Name) ?? AppIdFromRom(romPath) ?? await FindAppIdAsync(gameName, ov);
                 if (appId == null)
                 {
                     _logger.LogWarning($"[Steam] No matching Steam app found for '{gameName}'.");
@@ -432,7 +432,11 @@ namespace RetroBatMarqueeManager.Application.Services
             return result;
         }
 
-        // EN: Windows games added from Steam are usually .url shortcuts holding steam://rungameid/<id>.
+        // EN: The game's own Steam app id, read from what the rom points at, so a name search cannot pick another game
+        //     with the same name (e.g. "Goldfish"):
+        //     - a .url shortcut holding steam://rungameid/<id>;
+        //     - a .lnk (or anything else) pointing into <library>\steamapps\common\<folder>: the id comes from that
+        //       library's appmanifest_<id>.acf whose installdir is <folder>, or from steam_appid.txt in the game folder.
         private static int? AppIdFromRom(string? romPath)
         {
             try
@@ -440,10 +444,27 @@ namespace RetroBatMarqueeManager.Application.Services
                 if (string.IsNullOrEmpty(romPath) || !File.Exists(romPath)) return null;
                 var fi = new FileInfo(romPath);
                 if (fi.Length > 64 * 1024) return null;
-                var m = Regex.Match(File.ReadAllText(romPath), @"steam://(?:rungameid|run)/(\d+)", RegexOptions.IgnoreCase);
-                return m.Success && int.TryParse(m.Groups[1].Value, out var id) ? id : null;
+                var raw = File.ReadAllBytes(romPath);
+                string text = System.Text.Encoding.Latin1.GetString(raw) + "\n" + System.Text.Encoding.Unicode.GetString(raw);
+                var m = Regex.Match(text, @"steam://(?:rungameid|run)/(\d+)", RegexOptions.IgnoreCase);
+                if (m.Success && int.TryParse(m.Groups[1].Value, out var id)) return id;
+
+                var g = Regex.Match(text, @"([A-Za-z]:\\[^\x00-\x1f""<>|?*]*?\\steamapps)\\common\\([^\\\x00-\x1f""<>|?*]+)", RegexOptions.IgnoreCase);
+                if (!g.Success) return null;
+                string steamapps = g.Groups[1].Value, folder = g.Groups[2].Value.Trim();
+                var appidTxt = Path.Combine(steamapps, "common", folder, "steam_appid.txt");
+                foreach (var acf in Directory.Exists(steamapps) ? Directory.EnumerateFiles(steamapps, "appmanifest_*.acf") : Array.Empty<string>())
+                {
+                    var a = File.ReadAllText(acf);
+                    var dir = Regex.Match(a, "\"installdir\"\\s+\"([^\"]*)\"", RegexOptions.IgnoreCase);
+                    if (!dir.Success || !string.Equals(dir.Groups[1].Value, folder, StringComparison.OrdinalIgnoreCase)) continue;
+                    var aid = Regex.Match(a, "\"appid\"\\s+\"(\\d+)\"");
+                    if (aid.Success && int.TryParse(aid.Groups[1].Value, out id)) return id;
+                }
+                if (File.Exists(appidTxt) && int.TryParse(File.ReadAllText(appidTxt).Trim(), out id)) return id;
             }
-            catch { return null; }
+            catch { }
+            return null;
         }
 
         // EN: Steam's store data names the current hero file, which can sit under a newer path than the plain one.
