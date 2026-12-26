@@ -289,6 +289,7 @@ namespace RetroBatMarqueeManager.Application.Services
             public int Score;
             public bool Animated; // EN: SteamGridDB lists it under types=animated (webm / animated webp)
             public string? Label;  // EN: shown in the picker instead of size and score (Steam's own pictures)
+            public string? Hash;   // EN: SHA1 of the picture, to spot the same one under two addresses
         }
 
         /// <summary>EN: Lists the backgrounds (heroes) SteamGridDB has for the game so the user can choose one.</summary>

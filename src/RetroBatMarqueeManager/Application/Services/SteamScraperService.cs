@@ -409,12 +409,18 @@ namespace RetroBatMarqueeManager.Application.Services
                     var bytes = await resp.Content.ReadAsByteArrayAsync();
                     if (bytes.Length < 20000) continue;                         // EN: a nearly empty (blank) picture
                     string hash = Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(bytes));
-                    if (!seen.Add(hash)) continue;                              // EN: same picture as one already offered
+                    if (!seen.Add(hash))                                        // EN: same picture as one already offered:
+                    {                                                           //     say so on it, so a missing "original" is not mistaken for a miss
+                        var same = result.FirstOrDefault(r => r.Hash == hash);
+                        if (same != null && label.Contains("original") && !same.Label!.Contains("original"))
+                            same.Label = same.Label.Replace("current", "current = original");
+                        continue;
+                    }
                     var (w, h) = JpegSize(bytes);
                     string ext = type.Contains("png", StringComparison.OrdinalIgnoreCase) ? "png" : "jpg";
                     result.Add(new SteamGridDbScraperService.HeroCandidate
                     {
-                        Url = url, ThumbUrl = url, Ext = AcceptedExtension(ext) ?? ext, Width = w, Height = h,
+                        Url = url, ThumbUrl = url, Ext = AcceptedExtension(ext) ?? ext, Width = w, Height = h, Hash = hash,
                         Label = w > 0 ? $"{label}  {w}x{h}" : label
                     });
                 }
@@ -422,7 +428,7 @@ namespace RetroBatMarqueeManager.Application.Services
             }
             // EN: when only the original exists, it is simply Steam's picture
             if (result.Count == 1 && current == null) result[0].Label = result[0].Label!.Replace("original", "hero");
-            _logger.LogInformation($"[Steam] {result.Count} Steam background(s) for the picker (app id {appId.Value}).");
+            _logger.LogInformation($"[Steam] {result.Count} Steam background(s) for the picker (app id {appId.Value}): {string.Join(", ", result.Select(r => r.Label))}{(result.Count == 0 ? "none: Steam has no hero picture stored for this game" : "")}.");
             return result;
         }
 
